@@ -5,6 +5,8 @@ import pickle
 import pandas as pd
 from flask import Flask, render_template, request, redirect, url_for, jsonify
 
+from utils import parse_transaction
+
 # Initialize Flask
 app = Flask(__name__)
 
@@ -63,6 +65,14 @@ def get_prediction(time, amount):
     }
 
 
+def form_error(message):
+    """
+    Render the home page with an error banner.
+    """
+
+    return render_template("index.html", error=message)
+
+
 # ---------------- Home Page ---------------- #
 
 @app.route("/")
@@ -76,15 +86,10 @@ def home():
 def submit():
 
     try:
-        time = float(request.form.get("time"))
-        amount = float(request.form.get("amt"))
+        time, amount = parse_transaction(request.form)
 
-    except (TypeError, ValueError):
-
-        return render_template(
-            "index.html",
-            error="Please enter valid transaction details."
-        )
+    except ValueError:
+        return form_error("Please enter valid transaction details.")
 
     return redirect(
         url_for(
@@ -101,15 +106,10 @@ def submit():
 def result():
 
     try:
-        time = float(request.args.get("time"))
-        amount = float(request.args.get("amt"))
+        time, amount = parse_transaction(request.args)
 
-    except (TypeError, ValueError):
-
-        return render_template(
-            "index.html",
-            error="Please submit transaction details first."
-        )
+    except ValueError:
+        return form_error("Please submit transaction details first.")
 
     prediction = get_prediction(time, amount)
 
@@ -134,11 +134,9 @@ def predict():
         }), 400
 
     try:
+        time, amount = parse_transaction(data)
 
-        time = float(data["time"])
-        amount = float(data["amt"])
-
-    except (KeyError, TypeError, ValueError):
+    except ValueError:
 
         return jsonify({
             "message": "Invalid input."

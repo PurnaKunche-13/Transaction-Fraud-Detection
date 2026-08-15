@@ -107,11 +107,18 @@ main{
 
 }
 
-.topbar h2{
+/* shared neon heading style */
+
+.topbar h2,
+.title-glow{
 
     font-family:Orbitron,sans-serif;
 
     color:var(--cyan);
+
+}
+
+.topbar h2{
 
     text-shadow:0 0 15px var(--cyan);
 
@@ -210,10 +217,6 @@ main{
 
 .title-glow{
 
-    font-family:Orbitron,sans-serif;
-
-    color:var(--cyan);
-
     text-shadow:
 
         0 0 1px cyan,
@@ -250,7 +253,7 @@ main{
 
     width:100%;
 
-    padding:15px;
+    padding:15px 15px 15px 45px;
 
     border-radius:10px;
 
@@ -289,12 +292,6 @@ main{
     left:15px;
 
     transform:translateY(-50%);
-
-}
-
-.form-input{
-
-    padding-left:45px;
 
 }
 
