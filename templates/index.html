@@ -1,13 +1,8 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ShieldGuard AI - Real-time Transaction Fraud Detection Scanner</title>
+{% extends "base.html" %}
 
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-</head>
-<body>
+{% block title %}ShieldGuard AI - Real-time Transaction Fraud Detection Scanner{% endblock %}
+
+{% block content %}
 
     <!-- Scan Simulation Overlay -->
     <div id="scanOverlay" class="scan-overlay" style="display:none;">
@@ -221,6 +216,9 @@
 
     </main>
 
+{% endblock %}
+
+{% block scripts %}
 <script>
 
 function setPreset(id,value){
@@ -275,6 +273,4 @@ form.addEventListener("submit",function(e){
 });
 
 </script>
-
-</body>
-</html>
+{% endblock %}
