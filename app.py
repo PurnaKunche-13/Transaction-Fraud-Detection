@@ -1,9 +1,19 @@
 from pathlib import Path
+import logging
+import math
 import os
 import pickle
 
 import pandas as pd
 from flask import Flask, render_template, request, redirect, url_for, jsonify
+from werkzeug.exceptions import BadRequest, HTTPException, UnsupportedMediaType
+
+logging.basicConfig(
+    level=os.environ.get("LOG_LEVEL", "INFO"),
+    format="%(asctime)s %(levelname)s %(name)s %(message)s"
+)
+
+logger = logging.getLogger(__name__)
 
 # Initialize Flask
 app = Flask(__name__)
@@ -11,13 +21,69 @@ app = Flask(__name__)
 # Load trained model
 MODEL_PATH = Path(__file__).parent / "transaction_fraud_detection_model.pkl"
 
-try:
-    with open(MODEL_PATH, "rb") as file:
-        model = pickle.load(file)
-except FileNotFoundError:
-    raise FileNotFoundError(
-        f"Model file not found: {MODEL_PATH}"
-    )
+
+class InvalidInputError(ValueError):
+    """Raised when transaction input cannot be used for a prediction."""
+
+
+class PredictionError(RuntimeError):
+    """Raised when the model fails to produce a prediction."""
+
+
+def load_model(path=MODEL_PATH):
+    """
+    Load the pickled model, failing loudly with the underlying cause.
+    """
+
+    try:
+        with open(path, "rb") as file:
+            return pickle.load(file)
+
+    except FileNotFoundError as exc:
+        raise RuntimeError(f"Model file not found: {path}") from exc
+
+    except OSError as exc:
+        raise RuntimeError(f"Model file could not be read: {path}") from exc
+
+    except Exception as exc:
+        raise RuntimeError(
+            f"Model file is corrupt or incompatible: {path}"
+        ) from exc
+
+
+model = load_model()
+
+
+def parse_transaction_input(time_value, amount_value):
+    """
+    Validate raw request values and return them as finite floats.
+    """
+
+    parsed = {}
+
+    for name, label, raw in (
+        ("time", "transaction time", time_value),
+        ("amount", "transaction amount", amount_value)
+    ):
+
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            raise InvalidInputError(f"Missing {label}.")
+
+        try:
+            value = float(raw)
+
+        except (TypeError, ValueError) as exc:
+            raise InvalidInputError(f"The {label} must be a number.") from exc
+
+        if not math.isfinite(value):
+            raise InvalidInputError(f"The {label} must be a finite number.")
+
+        if value < 0:
+            raise InvalidInputError(f"The {label} cannot be negative.")
+
+        parsed[name] = value
+
+    return parsed["time"], parsed["amount"]
 
 
 def get_prediction(time, amount):
@@ -32,7 +98,11 @@ def get_prediction(time, amount):
     })
 
     # Predict
-    prediction = int(model.predict(features)[0])
+    try:
+        prediction = int(model.predict(features)[0])
+
+    except Exception as exc:
+        raise PredictionError("The model failed to score the transaction.") from exc
 
     message = "Fraud" if prediction == 1 else "Not Fraud"
 
@@ -42,18 +112,28 @@ def get_prediction(time, amount):
     # If model supports probabilities
     if hasattr(model, "predict_proba"):
 
-        probabilities = model.predict_proba(features)[0]
+        try:
+            probabilities = model.predict_proba(features)[0]
 
-        classes = list(model.classes_)
+            classes = list(model.classes_)
 
-        fraud_index = classes.index(1)
+            fraud_index = classes.index(1)
 
-        fraud_probability = float(probabilities[fraud_index] * 100)
+        except Exception:
+            # Probabilities are optional detail, so degrade instead of failing,
+            # but never hide the reason.
+            logger.warning(
+                "Could not compute fraud probability for the loaded model.",
+                exc_info=True
+            )
 
-        if prediction == 1:
-            confidence = fraud_probability
         else:
-            confidence = 100 - fraud_probability
+            fraud_probability = float(probabilities[fraud_index] * 100)
+
+            if prediction == 1:
+                confidence = fraud_probability
+            else:
+                confidence = 100 - fraud_probability
 
     return {
         "message": message,
@@ -76,15 +156,16 @@ def home():
 def submit():
 
     try:
-        time = float(request.form.get("time"))
-        amount = float(request.form.get("amt"))
-
-    except (TypeError, ValueError):
-
-        return render_template(
-            "index.html",
-            error="Please enter valid transaction details."
+        time, amount = parse_transaction_input(
+            request.form.get("time"),
+            request.form.get("amt")
         )
+
+    except InvalidInputError as exc:
+
+        logger.info("Rejected form submission: %s", exc)
+
+        return render_template("index.html", error=str(exc)), 400
 
     return redirect(
         url_for(
@@ -101,17 +182,31 @@ def submit():
 def result():
 
     try:
-        time = float(request.args.get("time"))
-        amount = float(request.args.get("amt"))
+        time, amount = parse_transaction_input(
+            request.args.get("time"),
+            request.args.get("amt")
+        )
 
-    except (TypeError, ValueError):
+    except InvalidInputError as exc:
+
+        logger.info("Rejected result request: %s", exc)
 
         return render_template(
             "index.html",
-            error="Please submit transaction details first."
-        )
+            error="Please submit valid transaction details first."
+        ), 400
 
-    prediction = get_prediction(time, amount)
+    try:
+        prediction = get_prediction(time, amount)
+
+    except PredictionError:
+
+        logger.exception("Prediction failed for time=%s amount=%s", time, amount)
+
+        return render_template(
+            "index.html",
+            error="The prediction service is unavailable. Please try again."
+        ), 500
 
     return render_template(
         "result.html",
@@ -126,27 +221,76 @@ def result():
 @app.route("/predict", methods=["POST"])
 def predict():
 
-    data = request.get_json(silent=True)
+    try:
+        data = request.get_json()
 
-    if not data:
+    except UnsupportedMediaType as exc:
+
+        logger.info("Rejected /predict request with wrong content type: %s", exc)
+
         return jsonify({
-            "message": "No JSON data received."
+            "message": "Request must use Content-Type: application/json."
+        }), 415
+
+    except BadRequest as exc:
+
+        logger.info("Rejected /predict request with malformed JSON: %s", exc)
+
+        return jsonify({"message": "Request body is not valid JSON."}), 400
+
+    if not isinstance(data, dict):
+        return jsonify({
+            "message": "Request body must be a JSON object."
         }), 400
 
     try:
+        time, amount = parse_transaction_input(
+            data.get("time"),
+            data.get("amt")
+        )
 
-        time = float(data["time"])
-        amount = float(data["amt"])
+    except InvalidInputError as exc:
 
-    except (KeyError, TypeError, ValueError):
+        logger.info("Rejected /predict request: %s", exc)
 
-        return jsonify({
-            "message": "Invalid input."
-        }), 400
+        return jsonify({"message": str(exc)}), 400
 
-    prediction = get_prediction(time, amount)
+    try:
+        return jsonify(get_prediction(time, amount))
 
-    return jsonify(prediction)
+    except PredictionError as exc:
+
+        logger.exception("Prediction failed for time=%s amount=%s", time, amount)
+
+        return jsonify({"message": str(exc)}), 500
+
+
+# ---------------- Error Handlers ---------------- #
+
+@app.errorhandler(404)
+def handle_not_found(error):
+
+    if request.path.startswith("/predict"):
+        return jsonify({"message": "Not found."}), 404
+
+    return render_template("index.html", error="Page not found."), 404
+
+
+@app.errorhandler(Exception)
+def handle_unexpected_error(error):
+
+    if isinstance(error, HTTPException):
+        return error
+
+    logger.exception("Unhandled error while serving %s", request.path)
+
+    if request.path.startswith("/predict"):
+        return jsonify({"message": "Internal server error."}), 500
+
+    return render_template(
+        "index.html",
+        error="Something went wrong. Please try again."
+    ), 500
 
 
 # ---------------- Run App ---------------- #
